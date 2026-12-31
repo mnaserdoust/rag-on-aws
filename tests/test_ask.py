@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from fakes import SAMPLE_EVENTS, FakeBedrock
 
-from ragapp.ask import cost_usd, stream_text
+from ragapp.ask import StreamStats, cost_usd, stream_text
 
 
 def test_cost_of_a_small_call() -> None:
@@ -10,8 +10,11 @@ def test_cost_of_a_small_call() -> None:
 
 
 def test_stream_text_ignores_other_events() -> None:
-    result = list(stream_text(SAMPLE_EVENTS))
+    stats = StreamStats()
+    result = list(stream_text(SAMPLE_EVENTS, stats))
     assert result == ["Hello", ", world"]
+    assert stats.input_tokens == 1000
+    assert stats.output_tokens == 200
 
 
 def test_fake_client_replays_a_stream() -> None:

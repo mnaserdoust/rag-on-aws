@@ -1,7 +1,9 @@
 """Ask one question on Amazon Bedrock. You write this file; the task is in the Day 1 guide."""
 
+import json
 import sys
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
@@ -18,8 +20,18 @@ def cost_usd(input_tokens: int, output_tokens: int) -> Decimal:
     return (input_tokens * INPUT_PRICE + output_tokens * OUTPUT_PRICE) / MILLION
 
 
-def stream_text(events: Iterable[dict[str, Any]]) -> Iterator[str]:
+@dataclass
+class StreamStats:
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+def stream_text(events: Iterable[dict[str, Any]], stats: StreamStats) -> Iterator[str]:
     for event in events:
+        if "metadata" in event:
+            usage = event["metadata"]["usage"]
+            stats.input_tokens = usage["inputTokens"]
+            stats.output_tokens = usage["outputTokens"]
         if "contentBlockDelta" not in event:
             continue
         if "delta" not in event["contentBlockDelta"]:
@@ -37,9 +49,17 @@ def ask(client: Any, question: str) -> None:
         inferenceConfig={"maxTokens": 1000},
     )
     # loop over stream_text(response["stream"]) and print each piece
-    for text in stream_text(response["stream"]):
+    stats = StreamStats()
+    for text in stream_text(response["stream"], stats):
         print(text, end="", flush=True)
     print()
+    log = {
+        "model": MODEL_ID,
+        "input_tokens": stats.input_tokens,
+        "output_tokens": stats.output_tokens,
+        "cost_usd": str(cost_usd(stats.input_tokens, stats.output_tokens)),
+    }
+    print(json.dumps(log), file=sys.stderr)
 
 
 def main() -> int:
