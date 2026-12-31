@@ -2,12 +2,14 @@
 
 import json
 import sys
+import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 INPUT_PRICE = Decimal("1")
 OUTPUT_PRICE = Decimal("5")
@@ -24,6 +26,7 @@ def cost_usd(input_tokens: int, output_tokens: int) -> Decimal:
 class StreamStats:
     input_tokens: int = 0
     output_tokens: int = 0
+    stop_reason: str = ""
 
 
 def stream_text(events: Iterable[dict[str, Any]], stats: StreamStats) -> Iterator[str]:
@@ -32,6 +35,8 @@ def stream_text(events: Iterable[dict[str, Any]], stats: StreamStats) -> Iterato
             usage = event["metadata"]["usage"]
             stats.input_tokens = usage["inputTokens"]
             stats.output_tokens = usage["outputTokens"]
+        if "messageStop" in event:
+            stats.stop_reason = event["messageStop"]["stopReason"]
         if "contentBlockDelta" not in event:
             continue
         if "delta" not in event["contentBlockDelta"]:
@@ -43,6 +48,7 @@ def stream_text(events: Iterable[dict[str, Any]], stats: StreamStats) -> Iterato
 
 
 def ask(client: Any, question: str) -> None:
+    start = time.perf_counter()
     response = client.converse_stream(
         modelId=MODEL_ID,
         messages=[{"role": "user", "content": [{"text": question}]}],
@@ -50,7 +56,11 @@ def ask(client: Any, question: str) -> None:
     )
     # loop over stream_text(response["stream"]) and print each piece
     stats = StreamStats()
+    first_text_seconds: float | None = None
+
     for text in stream_text(response["stream"], stats):
+        if first_text_seconds is None:
+            first_text_seconds = time.perf_counter() - start
         print(text, end="", flush=True)
     print()
     log = {
@@ -58,13 +68,24 @@ def ask(client: Any, question: str) -> None:
         "input_tokens": stats.input_tokens,
         "output_tokens": stats.output_tokens,
         "cost_usd": str(cost_usd(stats.input_tokens, stats.output_tokens)),
+        "stop_reason": stats.stop_reason,
+        "total_seconds": round(time.perf_counter() - start, 2),
+        "first_text_seconds": round(first_text_seconds, 2)
+        if first_text_seconds is not None
+        else None,
     }
+    if stats.stop_reason == "max_tokens":
+        print("Warning: the answer was cut off", file=sys.stderr)
     print(json.dumps(log), file=sys.stderr)
 
 
 def main() -> int:
-    client = boto3.client("bedrock-runtime")
-    ask(client, sys.argv[1])
+    try:
+        client = boto3.client("bedrock-runtime")
+        ask(client, sys.argv[1])
+    except (BotoCoreError, ClientError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
